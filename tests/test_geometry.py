@@ -12,6 +12,7 @@ from src.geometry import (
     distance_to_center,
     initial_condition_grid,
     theta_initial,
+    theta_initial_param,
     theta_to_celsius,
 )
 
@@ -96,3 +97,26 @@ def test_grille_initiale_conserve_l_aire_de_l_objet() -> None:
     aire_pave = initial_condition_grid(PAVE).sum() * dx * dx
     assert aire_disque == pytest.approx(np.pi * 0.1**2, rel=0.02)
     assert aire_pave == pytest.approx((2 * 0.1) ** 2, rel=0.02)
+
+
+# ---------------------------------------------------------------- Objet variable (sprint 4, PINN paramétrique)
+
+def test_theta_initial_param_redonne_theta_initial_avec_l_objet_de_la_config() -> None:
+    x, y = torch.rand(50, 1), torch.rand(50, 1)
+    attendu = theta_initial(x, y, PAVE)
+    obtenu = theta_initial_param(x, y, PAVE.OBJECT_RADIUS, PAVE.OBJECT_CX, PAVE.OBJECT_CY, PAVE)
+    assert torch.equal(obtenu, attendu)
+
+
+def test_theta_initial_param_un_objet_different_par_point() -> None:
+    # Point 1 : sur le bord d'un disque (R = 0.2, centre (0.3, 0.3)), donc θ₀ = 1/2.
+    # Point 2 : au centre d'un petit disque (R = 0.05, centre (0.7, 0.6)), donc θ₀ ≈ 1.
+    x = torch.tensor([[0.5], [0.7]])
+    y = torch.tensor([[0.3], [0.6]])
+    radius = torch.tensor([[0.2], [0.05]])
+    cx = torch.tensor([[0.3], [0.7]])
+    cy = torch.tensor([[0.3], [0.6]])
+    theta0 = theta_initial_param(x, y, radius, cx, cy, DISQUE)
+    assert theta0.shape == (2, 1)
+    assert theta0[0, 0].item() == pytest.approx(0.5, abs=1e-6)
+    assert theta0[1, 0].item() == pytest.approx(1.0, abs=1e-3)

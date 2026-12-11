@@ -1,6 +1,7 @@
 """Résidu de l'EDP par autograd et termes de la perte L_IC, L_BC, L_res (Éq. 1 et 4).
 
 Sprint 2 — auteur A, relecteur B. Dérivation du résidu : docs/physics.md § 4.
+Sprint 4 : les mêmes fonctions acceptent les points (N, 6) [x, y, τ, R, cx, cy] du PINN paramétrique.
 
 Conventions : grandeurs adimensionnées, points en tenseurs (N, 3) de colonnes [x, y, τ],
 sorties du réseau en tenseurs (N, 1). Chaque perte renvoie un scalaire (forme ()).
@@ -14,7 +15,7 @@ import torch
 from torch import nn
 
 from src.config import CFG, Config
-from src.geometry import theta_initial
+from src.geometry import theta_initial, theta_initial_param
 from src.sampling import CollocationPoints
 
 
@@ -33,7 +34,8 @@ def pde_residual(model: nn.Module, xyt: torch.Tensor, t_star_max: float) -> torc
 
     Args:
         model: réseau θ̂(x, y, τ), entrée (N, 3), sortie (N, 1).
-        xyt: points de collocation, forme (N, 3), colonnes [x, y, τ], sans dimension.
+        xyt: points de collocation, forme (N, 3), colonnes [x, y, τ], sans dimension ; ou (N, 6)
+            pour le PINN paramétrique : on ne dérive que par rapport aux colonnes 0 à 2.
         t_star_max: horizon adimensionné, facteur issu du changement τ = t*/t*_max.
 
     Returns:
@@ -58,19 +60,36 @@ def pde_residual(model: nn.Module, xyt: torch.Tensor, t_star_max: float) -> torc
     return theta_tau - t_star_max * (theta_xx + theta_yy)               # (N, 1)
 
 
+def initial_target(xyt_ic: torch.Tensor, cfg: Config = CFG) -> torch.Tensor:
+    """Cible de l'IC aux points donnés : θ₀_ε de l'objet de la config, ou de l'objet de chaque point.
+
+    Args:
+        xyt_ic: points IC, forme (N, 3) [x, y, τ] (objet de la config) ou (N, 6)
+            [x, y, τ, R, cx, cy] (PINN paramétrique : un objet par point).
+        cfg: configuration (forme et ε de l'objet ; pour des points (N, 3), aussi son rayon et son centre).
+
+    Returns:
+        θ₀_ε, forme (N, 1) : le même que celui du DF.
+    """
+    x, y = xyt_ic[:, 0:1], xyt_ic[:, 1:2]
+    if xyt_ic.shape[1] == 6:
+        return theta_initial_param(x, y, xyt_ic[:, 3:4], xyt_ic[:, 4:5], xyt_ic[:, 5:6], cfg)
+    return theta_initial(x, y, cfg)
+
+
 def loss_ic(model: nn.Module, xyt_ic: torch.Tensor, cfg: Config = CFG) -> torch.Tensor:
     """L_IC : écart quadratique moyen entre θ̂(x, y, 0) et la condition initiale lissée θ₀_ε (Éq. 2).
 
     Args:
         model: réseau θ̂.
-        xyt_ic: points IC, forme (N, 3), colonne τ nulle.
+        xyt_ic: points IC, forme (N, 3), ou (N, 6) pour le PINN paramétrique ; colonne τ nulle.
         cfg: configuration (forme, rayon, centre et ε de l'objet, pour θ₀_ε).
 
     Returns:
         Scalaire (forme ()), sans dimension.
     """
-    theta_pred = model(xyt_ic)                                           # (N, 1)
-    theta_target = theta_initial(xyt_ic[:, 0:1], xyt_ic[:, 1:2], cfg)    # (N, 1) : même θ₀_ε que le DF
+    theta_pred = model(xyt_ic)                     # (N, 1)
+    theta_target = initial_target(xyt_ic, cfg)     # (N, 1) : même θ₀_ε que le DF
     return torch.mean((theta_pred - theta_target) ** 2)
 
 

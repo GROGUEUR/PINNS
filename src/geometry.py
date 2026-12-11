@@ -1,6 +1,7 @@
 """Objet chaud (disque ou pavé) et condition initiale lissée θ₀_ε (Éq. 2 du sujet).
 
 Sprint 1 — auteur A, relecteur B. Dérivation complète dans docs/physics.md § 5.
+Sprint 4 : theta_initial_param, la même IC pour un objet donné par point (PINN paramétrique).
 
 Toutes les fonctions sont élément par élément : elles acceptent des tenseurs de
 n'importe quelle forme (colonne (N, 1) pour le PINN, grille (FD_N, FD_N) pour le DF)
@@ -15,7 +16,13 @@ import torch
 from src.config import CFG, Config
 
 
-def distance_to_center(x: torch.Tensor, y: torch.Tensor, cfg: Config = CFG) -> torch.Tensor:
+def distance_to_center(
+    x: torch.Tensor,
+    y: torch.Tensor,
+    cfg: Config = CFG,
+    cx: torch.Tensor | float | None = None,
+    cy: torch.Tensor | float | None = None,
+) -> torch.Tensor:
     """Distance d(x, y) au centre de l'objet, dans la métrique propre à sa forme.
 
     Disque : distance euclidienne √((x−cx)² + (y−cy)²), le bord est le cercle d = R.
@@ -24,13 +31,17 @@ def distance_to_center(x: torch.Tensor, y: torch.Tensor, cfg: Config = CFG) -> t
 
     Args:
         x, y: coordonnées sans dimension, même forme, typiquement (N, 1).
-        cfg: configuration (forme, centre cx, cy).
+        cfg: configuration (forme ; centre cx, cy si on ne les donne pas).
+        cx, cy: centre de l'objet ; un tenseur (N, 1) donne un centre par point (PINN
+            paramétrique, sprint 4). Par défaut, le centre de la config.
 
     Returns:
         Distance, même forme que x, sans dimension.
     """
-    dx = x - cfg.OBJECT_CX
-    dy = y - cfg.OBJECT_CY
+    cx = cfg.OBJECT_CX if cx is None else cx
+    cy = cfg.OBJECT_CY if cy is None else cy
+    dx = x - cx
+    dy = y - cy
     if cfg.OBJECT_SHAPE == "disque":
         return torch.sqrt(dx**2 + dy**2)
     return torch.maximum(dx.abs(), dy.abs())  # "pave" (les autres formes sont refusées par Config)
@@ -50,8 +61,34 @@ def theta_initial(x: torch.Tensor, y: torch.Tensor, cfg: Config = CFG) -> torch.
     Returns:
         θ₀_ε ∈ [0, 1], même forme que x, sans dimension.
     """
-    d = distance_to_center(x, y, cfg)
-    return 0.5 * (1.0 - torch.tanh((d - cfg.OBJECT_RADIUS) / cfg.EPS_IC))
+    return theta_initial_param(x, y, cfg.OBJECT_RADIUS, cfg.OBJECT_CX, cfg.OBJECT_CY, cfg)
+
+
+def theta_initial_param(
+    x: torch.Tensor,
+    y: torch.Tensor,
+    radius: torch.Tensor | float,
+    cx: torch.Tensor | float,
+    cy: torch.Tensor | float,
+    cfg: Config = CFG,
+) -> torch.Tensor:
+    """θ₀_ε(x, y) = ½ [1 − tanh((d − R) / ε)] pour un objet de rayon et de centre donnés.
+
+    Même formule que theta_initial, mais l'objet n'est plus celui de la config : avec des
+    tenseurs (N, 1), chaque point a son propre objet. C'est l'IC du PINN paramétrique
+    (sprint 4), qui apprend θ(x, y, τ ; R, cx, cy) pour toute une plage d'objets.
+
+    Args:
+        x, y: coordonnées sans dimension, même forme, typiquement (N, 1).
+        radius: rayon du disque ou demi-côté du pavé, flottant ou tenseur de la forme de x.
+        cx, cy: centre de l'objet, flottants ou tenseurs de la forme de x.
+        cfg: configuration (forme de l'objet, largeur ε = EPS_IC).
+
+    Returns:
+        θ₀_ε ∈ [0, 1], même forme que x, sans dimension.
+    """
+    d = distance_to_center(x, y, cfg, cx, cy)
+    return 0.5 * (1.0 - torch.tanh((d - radius) / cfg.EPS_IC))
 
 
 def initial_condition_grid(cfg: Config = CFG) -> np.ndarray:

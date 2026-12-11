@@ -30,16 +30,20 @@ et torch de pip. Les deux embarquent un runtime OpenMP, et `pytest` s'arrête ne
 ```bash
 pytest -q                                  # tests (doivent passer avant tout commit)
 python -m src.fd_solver                    # référence DF  → results/fd_reference.npz   (sprint 1)
-python -m src.train --mode soft            # PINN baseline, 20 000 itérations Adam        (sprint 2)
-python -m src.train --mode soft --adam-iters 200 --name essai   # essai rapide          (sprint 2)
-python -m src.train --mode hard            # hard constraints                             (sprint 3)
+python -m src.train --mode soft --lbfgs-iters 0   # baseline : 20 000 it. Adam seul     (sprint 2)
+python -m src.train --mode soft            # Adam puis L-BFGS (3 000 it. max)             (sprint 3)
+python -m src.train --resume checkpoints/baseline_soft.pt   # L-BFGS à la suite d'un Adam déjà fait (sprint 3)
+python -m src.train --mode hard            # hard constraints, Adam puis L-BFGS           (sprint 3)
+python -m src.train --mode param --shape disque   # PINN paramétrique (R, cx, cy)        (sprint 4)
+python -m src.train --adam-iters 200 --lbfgs-iters 20 --name essai   # essai rapide
 python -m scripts.evaluate --ckpt checkpoints/<nom>.pt                                 # (sprint 2)
 python -m scripts.ablation                 # tableau comparatif                           (sprint 3)
 python app.py                              # démonstrateur Gradio                         (sprint 4)
 ```
 
-Durée d'entraînement sur CPU : environ 0,34 s par itération Adam avec les 29 000 points par défaut
-(i5-1240P), soit près de 2 h pour la baseline. Sur un processeur hybride (cœurs performance et
+Durée d'entraînement sur CPU (i5-1240P, 4 threads, 29 000 points) : 0,36 s par itération Adam en
+soft, 0,61 s en hard, 0,50 s en param, soit 2 h à 3 h 20 pour 20 000 itérations, plus 20 à 40 min de
+L-BFGS. Les entraînements complets sont prévus sur un serveur de la fac. Sur un processeur hybride (cœurs performance et
 cœurs efficaces), fixer `OMP_NUM_THREADS` au nombre de cœurs performance accélère d'environ 20 % :
 
 ```bash

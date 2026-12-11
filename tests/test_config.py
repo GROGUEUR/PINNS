@@ -66,3 +66,18 @@ def test_config_dict_aller_retour() -> None:
     assert isinstance(fields["CHECKPOINT_DIR"], str)
     assert isinstance(fields["RESULTS_DIR"], str)
     assert config_from_dict(fields) == cfg
+
+
+def test_mode_par_defaut_soft_et_mode_inconnu_refuse() -> None:
+    # Les checkpoints du sprint 2 n'ont pas de champ MODE : ils doivent se recharger en « soft ».
+    assert CFG.MODE == "soft"
+    with pytest.raises(ValueError):
+        replace(CFG, MODE="mixte")
+
+
+def test_plages_parametriques_qui_feraient_deborder_l_objet_refusees() -> None:
+    # Centre à 0.15 et rayon jusqu'à 0.2 : l'objet sortirait de la pièce (IC contraire à la BC).
+    with pytest.raises(ValueError):
+        replace(CFG, PARAM_CENTER_MIN=0.15)
+    with pytest.raises(ValueError):
+        replace(CFG, PARAM_R_MIN=0.3)  # plage vide : R_MIN > R_MAX

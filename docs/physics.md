@@ -160,7 +160,48 @@ résidu autograd (`tests/test_physics.py`, résidu nul à $10^{-5}$ près avec l
 | Grandeur | Symbole | Plage | Où |
 |---|---|---|---|
 | Entrées du réseau | $(x, y, \tau)$ | $[0,1]^3$ (puis $[-1,1]^3$ dans `forward`) | `model.py` |
+| Entrées en plus (paramétrique) | $(R, c_x, c_y)$ | $[0{,}05; 0{,}2] \times [0{,}3; 0{,}7]^2$, ramenées dans $[0, 1]$ | `model.py` (§ 11.2) |
 | Sortie du réseau | $\theta$ | $\approx [0, 1]$ | `model.py` |
 | Résidu | $r = \theta_\tau - t^*_{max}(\theta_{xx} + \theta_{yy})$ | | `physics.py` |
 | Temps du DF | $t^* \in [0, t^*_{max}]$ | | `fd_solver.py` |
 | Constantes | `T_STAR_MAX`, `EPS_IC`, `OBJECT_*` | | `config.py` |
+
+## 11. Variantes du réseau (sprints 3 et 4)
+
+### 11.1 Hard constraints (`HardConstraintPINN`, `--mode hard`)
+
+$$
+\hat\theta(x, y, \tau) = \theta_0^\varepsilon(x, y) + \tau\, x(1 - x)\, y(1 - y)\, N(x, y, \tau)
+$$
+
+- À $\tau = 0$, le second terme s'annule : $\hat\theta = \theta_0^\varepsilon$, l'IC est exacte.
+- Sur un mur, $x(1-x)\,y(1-y) = 0$ : $\hat\theta = \theta_0^\varepsilon$, qui y vaut $0$ en float32
+  (le mur le plus proche est à $d - R \ge 0{,}3 = 30\,\varepsilon$ du bord de l'objet). La BC est exacte.
+- $L_{IC}$ et $L_{BC}$ valent donc $0$ ; seul $L_{res}$ reste. Le facteur $x(1-x)\,y(1-y)$ vaut au plus
+  $1/16$, au centre de la pièce.
+
+**Point dur, mesuré au sprint 3.** Avec $b = x(1-x)\,y(1-y)$, le résidu de $\hat\theta$ contient le laplacien de $\theta_0^\varepsilon$ :
+
+$$
+r = \partial_\tau\hat\theta - t^*_{max}\,\Delta\hat\theta
+  = b\,N + \tau\, b\,\partial_\tau N - t^*_{max}\,\Delta\theta_0^\varepsilon - t^*_{max}\,\tau\,\Delta(b\,N).
+$$
+
+Pour le disque $R = 0{,}1$, $\varepsilon = 0{,}01$ : $|t^*_{max}\,\Delta\theta_0^\varepsilon|$ atteint $421$ dans la bande
+$|d - R| \le 3\varepsilon$ (valeur RMS $213$), qui couvre $3{,}8\,\%$ de la pièce. D'où $L_{res} \approx 0{,}038 \times 213^2 \approx 1{,}7 \cdot 10^3$
+au départ (observé : $1{,}9 \cdot 10^3$). Pour annuler ce terme, $N$ doit reproduire, à tout instant, l'arête
+raide de $\theta_0^\varepsilon$ (largeur $2\varepsilon$), avec une amplitude qui croît comme $1/\tau$ près de $\tau = 0$.
+La baseline « soft » n'a pas ce problème : son réseau lisse n'est comparé à $\theta_0^\varepsilon$ qu'en valeur ($L_{IC}$),
+jamais en dérivées secondes. Chiffres et pistes : `docs/walkthrough/walkthrough_sprint_3_A.md` § 9.
+
+### 11.2 PINN paramétrique (`ParametricPINN`, `--mode param`)
+
+Le réseau reçoit l'objet en entrée : $\hat\theta(x, y, \tau, R, c_x, c_y)$, avec
+$R \in [0{,}05;\ 0{,}2]$ et $c_x, c_y \in [0{,}3;\ 0{,}7]$ (sans dimension, `PARAM_*` dans `config.py`).
+
+- **Remise à l'échelle** : $p \mapsto (p - p_{min})/(p_{max} - p_{min}) \in [0, 1]$, puis, comme $(x, y, \tau)$,
+  $z \mapsto 2z - 1 \in [-1, 1]$ dans le MLP. Sans elle, $R$ n'occuperait que $15\,\%$ de $[0, 1]$.
+- **IC** : $\theta_0^\varepsilon$ de l'objet propre à chaque point (`theta_initial_param`), même $\varepsilon$.
+- **Résidu** : inchangé, on ne dérive que par rapport à $x$, $y$, $\tau$ ; $R$, $c_x$, $c_y$ sont des constantes pour l'EDP.
+- **Garde-fou** : le plus grand objet élargi ($R_{max} + 3\varepsilon = 0{,}23$) doit tenir dans la pièce
+  autour du centre le plus excentré ($0{,}3$) : sinon l'IC contredirait la BC.

@@ -75,6 +75,10 @@ class Config:
     # 5. Réseau et perte (travail 2 du sujet, Éq. 4)
     # ------------------------------------------------------------------
     HIDDEN_LAYERS: tuple[int, ...] = (64, 64, 64, 64)  # MLP 3 → [64]×4 → 1, tanh, ~13k paramètres
+    # Façon d'imposer IC et BC (sprint 3) : "soft" = par la perte (Éq. 4, baseline) ;
+    # "hard" = par construction, θ̂ = θ₀_ε + τ·x(1−x)·y(1−y)·N(x, y, τ) (src/model.py) ;
+    # "param" = PINN paramétrique θ̂(x, y, τ, R, cx, cy), un objet par point (sprint 4).
+    MODE: str = "soft"
     # Poids statiques de la perte L = w_IC·L_IC + w_BC·L_BC + w_res·L_res.
     # Valent 1 pour la baseline ; remplacés par les poids dynamiques au sprint 3.
     W_IC: float = 1.0
@@ -167,6 +171,8 @@ class Config:
         """Garde-fous contre les pièges connus (AGENTS.md § 7). Lève ValueError."""
         if self.OBJECT_SHAPE not in ("disque", "pave"):
             raise ValueError(f"OBJECT_SHAPE doit valoir 'disque' ou 'pave', reçu {self.OBJECT_SHAPE!r}")
+        if self.MODE not in ("soft", "hard", "param"):
+            raise ValueError(f"MODE doit valoir 'soft', 'hard' ou 'param', reçu {self.MODE!r}")
 
         # Piège § 7 : le schéma explicite FTCS 2D diverge si dt* > dx²/4.
         if self.FD_CFL_FACTOR > 0.25:
@@ -184,6 +190,15 @@ class Config:
         inside_y = r < self.OBJECT_CY < 1.0 - r
         if not (inside_x and inside_y):
             raise ValueError("L'objet déborde de la pièce : vérifier OBJECT_RADIUS, OBJECT_CX, OBJECT_CY")
+
+        # Même exigence pour tous les objets du PINN paramétrique : le plus grand, élargi de la
+        # bande de l'IC (zone où l'on densifie les points IC), au centre le plus excentré, doit
+        # encore tenir dans la pièce. Et les plages ne doivent pas être vides.
+        if not (self.PARAM_R_MIN < self.PARAM_R_MAX and self.PARAM_CENTER_MIN < self.PARAM_CENTER_MAX):
+            raise ValueError("Plage PARAM_* vide : il faut PARAM_R_MIN < PARAM_R_MAX et PARAM_CENTER_MIN < PARAM_CENTER_MAX")
+        largest = self.PARAM_R_MAX + self.ic_edge_band
+        if not (largest < self.PARAM_CENTER_MIN and self.PARAM_CENTER_MAX < 1.0 - largest):
+            raise ValueError("Les plages PARAM_* laissent des objets déborder de la pièce")
 
 
 def set_seeds(seed: int = Config.SEED) -> None:

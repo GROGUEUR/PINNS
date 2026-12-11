@@ -12,9 +12,9 @@ import torch
 from torch import nn
 
 from src.config import CFG, set_seeds
-from src.geometry import theta_initial
+from src.geometry import theta_initial, theta_initial_param
 from src.physics import LossTerms, compute_losses, loss_bc, loss_ic, loss_res, pde_residual, total_loss
-from src.sampling import sample_collocation_points
+from src.sampling import sample_collocation_points, sample_param_points
 
 
 class SolutionAnalytique(nn.Module):
@@ -149,3 +149,33 @@ def test_compute_losses_branche_chaque_famille_sur_sa_perte() -> None:
     assert terms.res.item() < 1e-8
     assert terms.bc.item() < 1e-10
     assert terms.ic.item() > 1e-2
+
+
+# ---------------------------------------------------------------- PINN paramétrique (sprint 4)
+
+class Theta0Param(nn.Module):
+    """Renvoie exactement θ₀_ε de l'objet propre à chaque point (colonnes [x, y, τ, R, cx, cy])."""
+
+    def forward(self, points: torch.Tensor) -> torch.Tensor:
+        return theta_initial_param(points[:, 0:1], points[:, 1:2], points[:, 3:4], points[:, 4:5], points[:, 5:6], CFG)
+
+
+def test_residu_ne_derive_que_par_rapport_a_x_y_tau() -> None:
+    # Avec 6 colonnes, les colonnes R, cx, cy ne doivent pas entrer dans θ_τ ni dans le laplacien.
+    set_seeds(0)
+    xyt = torch.rand(200, 3, dtype=torch.float64)
+    params = torch.rand(200, 3, dtype=torch.float64)
+    points = torch.cat([xyt, params], dim=1)
+    r = pde_residual(SolutionAnalytique(CFG.T_STAR_MAX), points, CFG.T_STAR_MAX)
+    assert r.shape == (200, 1)
+    assert r.abs().max().item() < 1e-5
+
+
+def test_perte_ic_parametrique_utilise_l_objet_de_chaque_point() -> None:
+    cfg = replace(CFG, MODE="param", N_RES=100, N_IC=200, N_BC=100)
+    set_seeds(0)
+    points = sample_param_points(cfg)
+    assert loss_ic(Theta0Param(), points.ic, cfg).item() == pytest.approx(0.0, abs=1e-12)
+    # Deux points au centre de leur propre objet (θ₀ ≈ 1) : un modèle nul a une perte de 1.
+    centres = torch.tensor([[0.3, 0.6, 0.0, 0.1, 0.3, 0.6], [0.7, 0.4, 0.0, 0.15, 0.7, 0.4]])
+    assert loss_ic(Constante(0.0), centres, cfg).item() == pytest.approx(1.0, abs=1e-6)

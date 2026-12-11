@@ -2,6 +2,7 @@
 
 Sprint 1 — auteur A, relecteur B. Le RAD (sprint 3, auteur B) réutilisera
 ``sample_residual_points(cfg, n=cfg.RAD_POOL_SIZE)`` pour tirer son pool de candidats.
+Sprint 4 : points à 6 colonnes [x, y, τ, R, cx, cy] du PINN paramétrique, un objet par point.
 
 Conventions :
 - chaque famille est un tenseur (N, 3) de colonnes [x, y, τ], toutes dans [0, 1] ;
@@ -142,4 +143,69 @@ def sample_collocation_points(cfg: Config = CFG) -> CollocationPoints:
         ic=sample_ic_points(cfg),
         bc=sample_bc_points(cfg),
         res=sample_residual_points(cfg),
+    )
+
+
+# ---------------------------------------------------------------- PINN paramétrique (sprint 4)
+
+def sample_object_params(n: int, cfg: Config = CFG) -> torch.Tensor:
+    """n objets tirés uniformément : rayon dans [PARAM_R_MIN, PARAM_R_MAX], centre dans [PARAM_CENTER_MIN, PARAM_CENTER_MAX]².
+
+    Args:
+        n: nombre d'objets (un par point de collocation).
+        cfg: configuration (plages PARAM_*, DEVICE).
+
+    Returns:
+        Tenseur (n, 3), colonnes [R, cx, cy], sans dimension.
+    """
+    u = torch.rand(n, 3, device=cfg.DEVICE)                                   # (n, 3) dans [0, 1]
+    radius = cfg.PARAM_R_MIN + (cfg.PARAM_R_MAX - cfg.PARAM_R_MIN) * u[:, 0:1]
+    centers = cfg.PARAM_CENTER_MIN + (cfg.PARAM_CENTER_MAX - cfg.PARAM_CENTER_MIN) * u[:, 1:3]
+    return torch.cat([radius, centers], dim=1)
+
+
+def _sample_around_objects(params: torch.Tensor, cfg: Config) -> torch.Tensor:
+    """Un point (x, y) par objet, uniforme dans le carré qui entoure l'objet élargi.
+
+    Carré de centre (cx, cy) et de demi-côté R + ic_edge_band : il contient le cœur de
+    l'objet (θ₀_ε = 1) et la bande où θ₀_ε passe de 1 à 0. Un seul tirage, sans rejet,
+    car chaque point a son propre objet. Config garantit que ce carré tient dans la pièce.
+
+    Args:
+        params: objets, forme (n, 3), colonnes [R, cx, cy].
+        cfg: configuration (ic_edge_band, DEVICE).
+
+    Returns:
+        Tenseur (n, 2).
+    """
+    half_side = params[:, 0:1] + cfg.ic_edge_band                  # (n, 1)
+    u = torch.rand(params.shape[0], 2, device=cfg.DEVICE)          # (n, 2) dans [0, 1]
+    return params[:, 1:3] + half_side * (2.0 * u - 1.0)            # (n, 2) : centre ± demi-côté
+
+
+def sample_param_points(cfg: Config = CFG) -> CollocationPoints:
+    """Les trois familles de points du PINN paramétrique : colonnes [x, y, τ, R, cx, cy].
+
+    Chaque point reçoit son propre objet (R, cx, cy) : le réseau voit ainsi, à chaque pas,
+    N_RES objets différents, et apprend θ comme une fonction des paramètres de l'objet.
+    (x, y, τ) suivent les mêmes lois que pour le modèle à objet fixe, sauf l'IC : une part
+    IC_EDGE_FRACTION des points est tirée autour de l'objet du point, cœur compris (au
+    sprint 2, le cœur sous-échantillonné de l'objet fixe a donné un dôme à 142 °C).
+
+    Args:
+        cfg: configuration (N_RES, N_IC, N_BC, IC_EDGE_FRACTION, plages PARAM_*).
+
+    Returns:
+        CollocationPoints dont chaque famille est de forme (N, 6).
+    """
+    ic_params = sample_object_params(cfg.N_IC, cfg)                           # (N_IC, 3)
+    n_near = round(cfg.IC_EDGE_FRACTION * cfg.N_IC)
+    xy_near = _sample_around_objects(ic_params[:n_near], cfg)                 # (n_near, 2)
+    xy_uniform = torch.rand(cfg.N_IC - n_near, 2, device=cfg.DEVICE)         # (N_IC − n_near, 2)
+    tau = torch.zeros(cfg.N_IC, 1, device=cfg.DEVICE)                         # (N_IC, 1) : τ = 0 (Éq. 2)
+    ic = torch.cat([xy_near, xy_uniform], dim=0)                              # (N_IC, 2)
+    return CollocationPoints(
+        ic=torch.cat([ic, tau, ic_params], dim=1),
+        bc=torch.cat([sample_bc_points(cfg), sample_object_params(cfg.N_BC, cfg)], dim=1),
+        res=torch.cat([sample_residual_points(cfg), sample_object_params(cfg.N_RES, cfg)], dim=1),
     )

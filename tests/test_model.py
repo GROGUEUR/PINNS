@@ -7,7 +7,17 @@ import pytest
 import torch
 
 from src.config import CFG, set_seeds
-from src.model import MLP, build_model, to_symmetric_range
+from src.geometry import theta_initial
+from src.model import (
+    MLP,
+    HardConstraintPINN,
+    ParametricPINN,
+    build_model,
+    params_to_unit_range,
+    predict_param_field,
+    to_symmetric_range,
+)
+from src.sampling import sample_bc_points, sample_object_params
 
 
 def _nombre_de_parametres(model: torch.nn.Module) -> int:
@@ -67,3 +77,90 @@ def test_tanh_donne_un_laplacien_non_nul() -> None:
     theta_x = torch.autograd.grad(theta.sum(), xyt, create_graph=True)[0][:, 0]
     theta_xx = torch.autograd.grad(theta_x.sum(), xyt)[0][:, 0]
     assert theta_xx.abs().max().item() > 1e-3
+
+
+# ---------------------------------------------------------------- Hard constraints (sprint 3)
+
+def test_hard_constraints_imposent_l_ic_exactement() -> None:
+    # Critère AGENTS § 8 : θ̂(x, y, 0) = θ₀_ε(x, y) à 1e-6 près, quels que soient les poids.
+    set_seeds(0)
+    cfg = replace(CFG, MODE="hard")
+    model = HardConstraintPINN(cfg)
+    xyt = torch.rand(200, 3)
+    xyt[:, 2] = 0.0
+    theta0 = theta_initial(xyt[:, 0:1], xyt[:, 1:2], cfg)
+    assert torch.allclose(model(xyt), theta0, atol=1e-6)
+
+
+def test_hard_constraints_imposent_la_bc_exactement() -> None:
+    # Critère AGENTS § 8 : θ̂ = 0 sur les 4 murs, à tout instant τ, à 1e-6 près.
+    set_seeds(0)
+    cfg = replace(CFG, MODE="hard")
+    model = HardConstraintPINN(cfg)
+    walls = sample_bc_points(cfg, n=400)  # x ∈ {0, 1} ou y ∈ {0, 1}, τ uniforme
+    assert model(walls).abs().max().item() < 1e-6
+
+
+def test_hard_constraints_laissent_le_reseau_agir_a_l_interieur() -> None:
+    # Le facteur τ·x(1−x)·y(1−y) ne doit pas tout annuler : pour τ > 0 et loin des murs, θ̂ ≠ θ₀_ε.
+    set_seeds(0)
+    cfg = replace(CFG, MODE="hard")
+    model = HardConstraintPINN(cfg)
+    xyt = torch.tensor([[0.3, 0.6, 0.5]])
+    theta0 = theta_initial(xyt[:, 0:1], xyt[:, 1:2], cfg)
+    assert (model(xyt) - theta0).abs().item() > 1e-4
+
+
+def test_build_model_choisit_la_variante_selon_le_mode() -> None:
+    assert isinstance(build_model(replace(CFG, MODE="soft")), MLP)
+    hard = build_model(replace(CFG, MODE="hard"))
+    assert isinstance(hard, HardConstraintPINN)
+    assert _nombre_de_parametres(hard) == 12_801  # même réseau N que la baseline : comparaison équitable
+
+
+# ---------------------------------------------------------------- PINN paramétrique (sprint 4)
+
+def test_mlp_a_six_entrees_compte_les_bons_parametres() -> None:
+    # 6 → 5 → 1 : (6·5 + 5) + (5·1 + 1) = 35 + 6 = 41
+    model = MLP(hidden_layers=(5,), n_inputs=6)
+    assert _nombre_de_parametres(model) == 41
+    assert model(torch.rand(4, 6)).shape == (4, 1)
+
+
+def test_parametres_ramenes_dans_zero_un() -> None:
+    low = [CFG.PARAM_R_MIN, CFG.PARAM_CENTER_MIN, CFG.PARAM_CENTER_MIN]
+    high = [CFG.PARAM_R_MAX, CFG.PARAM_CENTER_MAX, CFG.PARAM_CENTER_MAX]
+    params = torch.tensor([low, high])
+    assert torch.allclose(params_to_unit_range(params, CFG), torch.tensor([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]))
+
+
+def test_pinn_parametrique_sortie_n_1_et_mode_param() -> None:
+    cfg = replace(CFG, MODE="param")
+    model = build_model(cfg)
+    assert isinstance(model, ParametricPINN)
+    points = torch.cat([torch.rand(9, 3), sample_object_params(9, cfg)], dim=1)  # (9, 6)
+    assert model(points).shape == (9, 1)
+
+
+def test_pinn_parametrique_depend_de_l_objet() -> None:
+    # Même (x, y, τ), deux objets différents : la prédiction doit changer.
+    set_seeds(0)
+    model = ParametricPINN(replace(CFG, MODE="param"))
+    xyt = torch.tensor([[0.45, 0.5, 0.3], [0.45, 0.5, 0.3]])
+    params = torch.tensor([[0.05, 0.3, 0.3], [0.2, 0.6, 0.6]])
+    theta = model(torch.cat([xyt, params], dim=1))
+    assert (theta[0] - theta[1]).abs().item() > 1e-4
+
+
+def test_champ_parametrique_sur_la_grille_du_df() -> None:
+    # Le champ pré-calculé pour la démo (101 × 101 × n_t, en un batch) doit valoir θ̂ point par point.
+    set_seeds(0)
+    cfg = replace(CFG, MODE="param", FD_N=11)
+    model = ParametricPINN(cfg)
+    t_star = torch.tensor([0.0, 0.05, 0.1]).numpy()
+    field = predict_param_field(model, 0.12, 0.4, 0.6, t_star, cfg)
+    assert field.shape == (3, 11, 11)
+    # Convention grid[i, j] = θ(x_i, y_j) avec x_i = i·dx (comme initial_condition_grid) ; t* = 0.05 ⇒ τ = 0.5.
+    point = torch.tensor([[0.3, 0.7, 0.5, 0.12, 0.4, 0.6]])
+    with torch.no_grad():
+        assert field[1, 3, 7] == pytest.approx(model(point).item(), abs=1e-6)

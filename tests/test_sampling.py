@@ -1,5 +1,6 @@
 """Tests de src/sampling.py : formes, bornes, BC sur les murs, biais temporel, densification IC."""
 
+import math
 from dataclasses import replace
 
 import pytest
@@ -12,6 +13,8 @@ from src.sampling import (
     sample_bc_points,
     sample_collocation_points,
     sample_ic_points,
+    sample_object_params,
+    sample_param_points,
     sample_residual_points,
     sample_tau,
 )
@@ -117,3 +120,56 @@ def test_tirage_reproductible_avec_set_seeds() -> None:
     set_seeds(7)
     b = sample_collocation_points(CFG)
     assert torch.equal(a.ic, b.ic) and torch.equal(a.bc, b.bc) and torch.equal(a.res, b.res)
+
+
+# ---------------------------------------------------------------- PINN paramétrique (sprint 4)
+
+def _params_dans_les_plages(params: torch.Tensor, cfg=CFG) -> bool:
+    """params : (N, 3), colonnes [R, cx, cy], dans les plages PARAM_* de la config."""
+    radius, centers = params[:, 0], params[:, 1:3]
+    radius_ok = torch.all(radius >= cfg.PARAM_R_MIN) and torch.all(radius <= cfg.PARAM_R_MAX)
+    centers_ok = torch.all(centers >= cfg.PARAM_CENTER_MIN) and torch.all(centers <= cfg.PARAM_CENTER_MAX)
+    return bool(radius_ok and centers_ok)
+
+
+def test_parametres_d_objet_dans_les_plages() -> None:
+    set_seeds(0)
+    params = sample_object_params(1000, CFG)
+    assert params.shape == (1000, 3)
+    assert _params_dans_les_plages(params)
+    # Uniformes : la moyenne du rayon est proche du milieu de la plage (0.125).
+    assert params[:, 0].mean().item() == pytest.approx((CFG.PARAM_R_MIN + CFG.PARAM_R_MAX) / 2, abs=0.01)
+
+
+def test_points_parametriques_six_colonnes_et_un_objet_par_point() -> None:
+    cfg = replace(CFG, N_RES=300, N_IC=200, N_BC=200)
+    set_seeds(0)
+    points = sample_param_points(cfg)
+    assert points.res.shape == (300, 6)
+    assert points.ic.shape == (200, 6)
+    assert points.bc.shape == (200, 6)
+    for family in points:
+        assert _dans_le_cube_unite(family[:, 0:3])
+        assert _params_dans_les_plages(family[:, 3:6], cfg)
+    assert torch.all(points.ic[:, 2] == 0)                 # IC : τ = 0
+    on_wall = (points.bc[:, 0:2] == 0) | (points.bc[:, 0:2] == 1)
+    assert torch.all(on_wall.any(dim=1))                   # BC : x ∈ {0, 1} ou y ∈ {0, 1}
+    assert points.res[:, 3].unique().numel() == 300        # un objet différent par point
+
+
+def test_ic_parametrique_densifiee_autour_de_l_objet_de_chaque_point() -> None:
+    # Comme pour l'objet fixe, l'IC doit avoir des points là où θ₀_ε vaut 1 ou varie :
+    # dans l'objet élargi d ≤ R + 3ε, mesuré pour l'objet propre à chaque point.
+    cfg = replace(CFG, N_RES=100, N_IC=2000, N_BC=100)
+    set_seeds(0)
+    ic = sample_param_points(cfg).ic
+    d = distance_to_center(ic[:, 0:1], ic[:, 1:2], cfg, ic[:, 4:5], ic[:, 5:6])
+    pres_de_l_objet = (d <= ic[:, 3:4] + cfg.ic_edge_band).float().mean().item()
+    # La part densifiée est tirée dans le carré qui entoure l'objet élargi ; le disque en couvre π/4.
+    assert pres_de_l_objet >= (math.pi / 4) * cfg.IC_EDGE_FRACTION
+    # Sans densification, l'objet élargi ne couvre que ≈ 8 % de la pièce en moyenne.
+    uniforme = replace(cfg, IC_EDGE_FRACTION=0.0)
+    set_seeds(0)
+    ic = sample_param_points(uniforme).ic
+    d = distance_to_center(ic[:, 0:1], ic[:, 1:2], uniforme, ic[:, 4:5], ic[:, 5:6])
+    assert (d <= ic[:, 3:4] + uniforme.ic_edge_band).float().mean().item() < 0.15

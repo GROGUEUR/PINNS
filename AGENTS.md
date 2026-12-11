@@ -66,8 +66,11 @@ pip install -r requirements.txt          # torch numpy matplotlib gradio pytest
 
 pytest -q                                # tous les tests doivent passer avant un commit
 python -m src.fd_solver                  # génère results/fd_reference.npz
-python -m src.train --mode soft          # baseline (pertes pondérées)
+python -m src.train --mode soft --lbfgs-iters 0   # baseline : Adam seul
+python -m src.train --mode soft          # Adam puis L-BFGS
+python -m src.train --resume checkpoints/baseline_soft.pt   # L-BFGS seul, à la suite d'un Adam déjà fait
 python -m src.train --mode hard          # hard constraints
+python -m src.train --mode param --shape disque   # PINN paramétrique (sprint 4) ; --shape pave
 python -m scripts.evaluate --ckpt checkpoints/<nom>.pt
 python app.py                            # démonstrateur Gradio
 ```
@@ -237,21 +240,23 @@ Toute modification de cette table doit être validée par le binôme puis report
 
 ## 10. État d'avancement (à mettre à jour à chaque fin de sprint, avec le walkthrough de § 5)
 
-**Dernière mise à jour :** 2026-10-09 — par : Claude (assistant IA) pour A, à valider par le binôme
+**Dernière mise à jour :** 2026-12-11 — par : Claude (assistant IA) pour A, à valider par le binôme
 
 | Sprint | Contenu | Statut |
 |---|---|---|
 | 0 | Setup dépôt, config, lecture articles | ◐ code fait (arborescence, `requirements.txt`, `src/config.py` + tests, `docs/lectures.md`). Reste : lecture des articles par A et B, protection de `main` sur GitHub (voir README) |
 | 1 | Adimensionnement, échantillonnage [A] · Solveur DF + tests [B] | ☑ A et B faits (walkthroughs `walkthrough_sprint_1_A.md` et `walkthrough_sprint_1_B.md`) |
-| 2 | PINN baseline [A] · Métriques, viz, evaluate [B] → **M1** | ◐ A fait le 2026-10-09 (`model.py`, `physics.py`, `train.py`, tests, entraînement baseline, `docs/walkthrough/walkthrough_sprint_2_A.md`) · B à faire (`metrics.py`, `viz.py`, `scripts/evaluate.py`, `results/baseline.md`) |
-| 3 | L-BFGS, hard constraints [A] · RAD, poids dynamiques, ablation [B] → **M2** | ☐ |
-| 4 | PINN paramétrique [A] · Gradio [B] → **M3** | ☐ |
+| 2 | PINN baseline [A] · Métriques, viz, evaluate [B] → **M1** | ☑ A et B faits (walkthroughs `walkthrough_sprint_2_A.md` et `walkthrough_sprint_2_B.md`) |
+| 3 | L-BFGS, hard constraints [A] · RAD, poids dynamiques, ablation [B] → **M2** | ◐ A : code et tests faits le 2026-12-11 (`train_lbfgs`, `HardConstraintPINN`, `--mode`, `--resume`, `walkthrough_sprint_3_A.md`), entraînements à lancer sur skinner · B à faire (RAD, `weighting.py`, `scripts/ablation.py`) |
+| 4 | PINN paramétrique [A] · Gradio [B] → **M3** | ◐ A : code et tests faits le 2026-12-11 (`ParametricPINN`, `predict_param_field`, `--mode param`, `walkthrough_sprint_4_A.md`), entraînements à lancer sur skinner · B à faire (`app.py`) |
 | 5 | Docs, slides, entraînement à l'oral | ☐ |
 | 6+ | Bonus (voir ROADMAP § 5) | ☐ |
 
 **Résultats actuels :**
 
-- Baseline soft (Adam 20 000 it., points fixes, CPU 4 threads) : 7 181 s ; perte finale 1,33·10⁻², dont L_IC = 1,18·10⁻². Contrôle de cohérence de A contre le DF : erreur L2 rel. sur θ ≈ 0,35, erreur max 62 °C au centre à t = 0, bon accord après t ≈ 500 s. Chiffres officiels à produire par `metrics.py` (B). Détails : `walkthrough_sprint_2_A.md` § 9.
+- Baseline soft (Adam 20 000 it., points fixes, CPU 4 threads) : 7 181 s ; perte finale 1,33·10⁻², dont L_IC = 1,18·10⁻². Chiffres officiels (`scripts/evaluate.py`, `results/baseline_soft.md`) : MSE 2,22·10⁻⁴, **erreur L2 rel. sur θ 0,352**, erreur max 62,2 °C (au centre, à t = 0). Détails : `walkthrough_sprint_2_A.md` § 9.
+- Sprint 3, essai court et jetable (2 000 it. Adam, un quart des points, pas un résultat d'ablation) : soft 0,555 en L2 rel. ; **hard 12,7** (L_res bloquée vers 1,3·10³). Cause : le résidu du mode hard contient t*_max·Δθ₀_ε, jusqu'à 421 près du bord de l'objet (`docs/physics.md` § 11.1, `walkthrough_sprint_3_A.md` § 9).
+- Coût d'une itération Adam (portable, 4 threads, 29 000 points) : soft 0,36 s, hard 0,61 s, param 0,50 s. Champ paramétrique complet pour la démo (51 × 101 × 101) : 0,7 à 0,9 s.
 
 **Décisions en attente :**
 
@@ -260,11 +265,14 @@ Toute modification de cette table doit être validée par le binôme puis report
 - [ ] Densification de l'IC (choix de A, à valider par B) : 50 % des points IC tirés par rejet dans la bande |d − R| ≤ 3ε (`IC_EDGE_FRACTION`, `IC_EDGE_BAND_EPS`), τ uniforme pour la BC.
 - [ ] Sprint 2, choix de A à valider par B (détails : `walkthrough_sprint_2_A.md` § 8) : points de collocation fixes pendant Adam (baseline Raissi) ; `detach()` dans `pde_residual` ; historique des pertes à chaque itération dans le checkpoint ; `load_checkpoint` comme format commun.
 - [ ] **Échantillonnage IC du cœur de l'objet** (A, sprint 1) : seuls 0,9 % des points IC tombent dans le cœur (d < R − 3ε), d'où un dôme à θ = 2,04 (142 °C) au centre à t = 0. Proposition : tirer la famille « bord » dans d ≤ R + 3ε (≈ 700 points au cœur au lieu de 43), adapter le test, réentraîner (2 h). Preuve : `walkthrough_sprint_2_A.md` § 9.
-- [ ] Partage du checkpoint baseline : `checkpoints/` est ignoré par Git (sauf `demo_*.pt`). L'ajouter au dépôt (≈ 400 Ko) ou le régénérer chez B ?
+- [ ] Partage du checkpoint baseline : `checkpoints/` est ignoré par Git (sauf `demo_*.pt`). L'ajouter au dépôt (≈ 400 Ko) ou le régénérer chez B ? Il sert aussi à `--resume` sur skinner.
+- [ ] Sprint 3, choix de A à valider par B (`walkthrough_sprint_3_A.md` § 8) : `MODE` dans `Config` ; L_IC et L_BC calculées (nulles) en mode hard ; `--resume` ; `main` enchaîne Adam puis L-BFGS par défaut ; historique L-BFGS d'une ligne par évaluation. Un test du sprint 2 a reçu `--lbfgs-iters 0` (§ 7 du walkthrough).
+- [ ] **Hard constraints** : la formule verrouillée (§ 6) s'entraîne mal avec l'IC raide dans l'essai court. Décider après le run complet sur skinner. Pistes : hard BC seules avec IC soft, ou ε = 0,02 pour toutes les variantes (DF à régénérer). Aucune n'est codée.
+- [ ] Sprint 4, choix de A à valider par B (`walkthrough_sprint_4_A.md` § 8) : paramétrique **soft** ; un objet par point ; nouveaux objets à chaque pas Adam ; IC densifiée dans le carré autour de l'objet élargi ; un réseau par forme (`--shape`) ; même largeur [64]×4.
 
 **Bloquants actuels :** _(aucun)_
 
-**Point d'attention :** un entraînement complet prend environ 2 h sur le CPU de A (i5-1240P, `OMP_NUM_THREADS=4`). L'ablation du sprint 3 (au moins 5 variantes) représente donc une dizaine d'heures : prévoir des runs de nuit, un GPU (Colab) ou des runs réduits pour comparer les variantes.
+**Point d'attention :** les entraînements complets se feront sur le serveur **skinner** de la fac, une fois les sprints 3 et 4 de B terminés. Sur le CPU de A, il faudrait 2 h (soft) à 3 h 20 (hard) par variante, plus L-BFGS. Commandes prêtes : `walkthrough_sprint_3_A.md` § 10 (soft + L-BFGS par `--resume`, hard) et `walkthrough_sprint_4_A.md` § 10 (paramétrique disque et pavé, plan B). Copier `checkpoints/baseline_soft.pt` sur skinner pour `--resume`.
 
 ---
 
